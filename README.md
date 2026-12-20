@@ -2,6 +2,8 @@
 
 Track Hyperliquid whale trades, top leaderboard wallets, public wallet positions, liquidation risk, and live wallet fills from the terminal in TypeScript. Built on [`@siebly/hyperliquid-api`](https://www.npmjs.com/package/@siebly/hyperliquid-api), the leading community maintained open-source SDK for the Hyperliquid REST and WebSocket APIs.
 
+![Hyperliquid Whale Tracker Demo](https://raw.githubusercontent.com/harbourlark/hyperliquid-whale-tracker/main/assets/demo.gif)
+
 No API key or private key is required. Every command reads live public on-chain data from Hyperliquid mainnet or testnet (`--testnet`).
 
 ## Commands
