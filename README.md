@@ -13,10 +13,10 @@ No API key or private key is required. Every command reads live public on-chain 
 | `trades` | Stream large perpetual trades across coins above a USD notional threshold | WebSocket (`trades`) |
 | `leaderboard` | Rank top Hyperliquid leaderboard wallets by PnL, ROI, volume, or account value | Public stats JSON |
 | `wallet` | Inspect a public `0x...` wallet: equity, margin ratio, positions, liquidation distances, open orders, and recent fills | REST (`getPerpAccountSummary`, `getAllMids`, `getOpenOrders`, `getUserFills`) |
-| `liquidations` | Scan top leaderboard or custom whale wallets and rank open positions closest to liquidation | REST (`getAllMids`, `getPerpAccountSummary`) |
-| `watch` | Stream live `userFills` for one or more public `0x...` whale wallets | WebSocket (`userFills`) |
+| `liquidations` | Scan top leaderboard or custom whale watchlists and rank open positions closest to liquidation | REST (`getAllMids`, `getPerpAccountSummary`) |
+| `watch` | Stream live `userFills` for labelled whale watchlists or public `0x...` wallets | WebSocket (`userFills`) |
 
-Every command supports `--testnet` and `--json` (or NDJSON for streaming commands). Optional webhook alerts on `trades` and `watch` run in dry-run mode by default and only send HTTP POST requests when `--live` is passed.
+Every command supports `--testnet` and `--json` (or NDJSON for streaming commands). Watchlist files (`--wallets-file`), structured JSONL/CSV export (`--out`, `--format`), and webhook alert delivery (`--webhook`, `--webhook-dry-run`, `--live`) are built in for monitoring and backtesting workflows.
 
 ## Quick start
 
@@ -35,18 +35,44 @@ Run any command immediately with no configuration:
 # Rank top Hyperliquid leaderboard whales by monthly PnL
 node dist/cli.js leaderboard --window month --sort pnl --limit 10
 
-# Scan leveraged whale positions closest to liquidation
-node dist/cli.js liquidations --top 25 --max-dist-pct 25 --min-notional 10000
+# Scan leveraged whale positions closest to liquidation and export a CSV snapshot
+node dist/cli.js liquidations --top 25 --max-dist-pct 25 --min-notional 10000 --out ./risks.csv --format csv
 
 # Inspect a public 0x whale wallet
 node dist/cli.js wallet --address 0xd5e651072b526b8928cc83b4641575b8c3a42e27 --fills 5
 
-# Stream live whale trades over $50,000 on BTC, ETH, SOL, and HYPE
-node dist/cli.js trades --coins BTC,ETH,SOL,HYPE --min-usd 50000
+# Stream live whale trades over $50,000 and preview webhook alert payloads
+node dist/cli.js trades --coins BTC,ETH,SOL,HYPE --min-usd 50000 --webhook-dry-run --out ./trades.jsonl
 
-# Watch live fills from the top 5 whales by 24h volume
-node dist/cli.js watch --top 5 --min-usd 10000
+# Watch live fills from a labelled whale watchlist file
+node dist/cli.js watch --wallets-file ./whales.txt --min-usd 10000 --out ./fills.jsonl
 ```
+
+## Watchlist files (`--wallets-file`)
+
+Both `watch` and `liquidations` accept `--wallets-file <path>` alongside `--wallets` / `--addresses`. Addresses are validated, normalised, and deduplicated while preserving wallet labels in terminal output, JSON records, webhook payloads, and exports.
+
+Plain text format (`whales.txt`):
+
+```text
+# Labelled Hyperliquid whale watchlist
+0x7839e2f2c375dd2935193f2736167514efff9916 # Top BTC Whale
+0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00 # ETH Swing Desk
+```
+
+JSON format (`whales.json`):
+
+```json
+[
+  { "address": "0x7839e2f2c375dd2935193f2736167514efff9916", "label": "Top BTC Whale" },
+  { "address": "0xecb63caa47c7c4e77f60f1ce858cf28dc2b82b00", "label": "ETH Swing Desk" }
+]
+```
+
+## Webhook alerts and structured export
+
+- **Webhook alerts**: pass `--webhook <url>` with `--min-usd <n>` on `watch` or `trades`. Payloads include `content`, `text`, `source`, `network`, `kind`, `timestamp`, `summary`, and `data`. Outbound POST requests use a 10 second timeout with automatic retries on HTTP 429, 5xx, and transient network errors. Use `--webhook-dry-run` to print formatted JSON payloads locally without sending HTTP requests, and pass `--live` when ready to deliver live alerts.
+- **Structured export**: pass `--out <path>` with optional `--format jsonl|csv` on `watch`, `trades`, or `liquidations`. When `--format` is omitted, `.csv` paths export RFC 4180 CSV (writing headers once) and all other paths append JSONL records for downstream analysis or backtesting.
 
 ## Example output
 
@@ -97,7 +123,10 @@ Streaming Hyperliquid mainnet whale trades for BTC, ETH, SOL, HYPE (min $10,000,
 - `--min-usd <number>`: minimum USD notional per trade (default `50000`).
 - `--duration <seconds>`: exit cleanly after a fixed number of seconds.
 - `--webhook <url>`: optional HTTPS webhook URL (dry-run unless `--live` is passed).
-- `--live`: enable outbound POST requests to `--webhook`.
+- `--webhook-dry-run`: print formatted JSON webhook alert payloads without sending HTTP requests.
+- `--live`: enable outbound POST requests to `--webhook` (with timeout and retry guard).
+- `--out <path>`: append matching whale trades to a JSONL or CSV file.
+- `--format <jsonl|csv>`: export format for `--out` (inferred from file extension by default).
 - `--json`: emit one JSON object per line (NDJSON).
 - `--testnet`: connect to Hyperliquid testnet WebSocket.
 
@@ -117,24 +146,29 @@ Streaming Hyperliquid mainnet whale trades for BTC, ETH, SOL, HYPE (min $10,000,
 
 ### `liquidations`
 
-- `--addresses <0x...,0x...>`: explicit comma-separated addresses to scan. When omitted, scans the top leaderboard whales.
-- `--top <n>`: number of leaderboard whales to scan when `--addresses` is omitted (default `25`).
+- `--wallets <0x...,0x...>` (or `--addresses`): explicit comma-separated addresses to scan.
+- `--wallets-file <path>`: load labelled `0x...` wallet addresses from a plain text or JSON file.
+- `--top <n>`: number of leaderboard whales to scan when no explicit wallets are given (default `25`).
 - `--window <day|week|month|allTime>`: leaderboard window (default `day`).
 - `--sort <roi|pnl|volume|account-value>`: leaderboard ranking used to pick wallets (default `roi`).
 - `--min-account-value <usd>`: minimum equity for leaderboard wallets (default `50000`).
 - `--min-notional <usd>`: minimum position notional in USD (default `10000`).
 - `--max-dist-pct <pct>`: maximum percentage distance from mark price to liquidation price (default `25`).
 - `--limit <n>`: maximum positions to display (default `25`).
+- `--out <path>`, `--format <jsonl|csv>`: append ranked position snapshots to a JSONL or CSV file.
 - `--json`, `--testnet`.
 
 ### `watch`
 
-- `--address <0x...>` or `--addresses <0x...,0x...>`: public wallet addresses to subscribe to on `userFills`.
+- `--wallets <0x...,0x...>` (or `--address` / `--addresses`): public wallet addresses to subscribe to on `userFills`.
+- `--wallets-file <path>`: load labelled `0x...` wallet addresses from a plain text or JSON file (can be combined with `--wallets`).
 - `--top <n>`: automatically watch the top `n` leaderboard whales by 24h volume.
 - `--min-usd <number>`: minimum USD notional per fill (default `10000`).
 - `--include-snapshot`: also emit the initial historical fill snapshot on connect.
 - `--duration <seconds>`: stop after a fixed window.
-- `--webhook <url>`, `--live`, `--json`, `--testnet`.
+- `--webhook <url>`, `--webhook-dry-run`, `--live`: deliver or preview JSON webhook alerts for live fills above `--min-usd`.
+- `--out <path>`, `--format <jsonl|csv>`: append matching whale fills to a JSONL or CSV file.
+- `--json`, `--testnet`.
 
 ## Development
 
@@ -146,7 +180,7 @@ npm run build
 
 ## Links
 
-- [Hyperliquid SDK docs](https://docs.siebly.com/hyperliquid/)
+- [Siebly Hyperliquid SDK docs](https://docs.siebly.com/hyperliquid/)
 - [Siebly SDK overview](https://siebly.com) and [siebly.io](https://siebly.io)
 - [`@siebly/hyperliquid-api` on npm](https://www.npmjs.com/package/@siebly/hyperliquid-api)
 - Want to mirror whale fills automatically? See [`harbourlark/hyperliquid-copy-trading-bot`](https://github.com/harbourlark/hyperliquid-copy-trading-bot)

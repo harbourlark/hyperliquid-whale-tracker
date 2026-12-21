@@ -1,3 +1,18 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  escapeCsvField,
+  formatCsvRow,
+  formatJsonlLine,
+  resolveExportFormat,
+  StructuredExporter,
+} from '../src/export.js';
+import { loadWatchlistFile, mergeWatchlists, parseWatchlistContent } from '../src/watchlist.js';
+import {
+  formatWebhookBody,
+  shouldAlertForNotional,
+} from '../src/webhook.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PerpAccountSummaryResponse } from '@siebly/hyperliquid-api';
@@ -232,7 +247,9 @@ test('webhook URL validation and dry-run guard work as expected', async () => {
     },
     false,
   );
-  assert.deepEqual(dryRun, { sent: false });
+  assert.equal(dryRun.sent, false);
+  assert.equal(dryRun.dryRun, true);
+  assert.equal(dryRun.attempts, 0);
 });
 
 test('parseArgs parses liquidations and watch options', () => {
@@ -250,4 +267,250 @@ test('parseArgs parses liquidations and watch options', () => {
   assert.equal(watch.includeSnapshot, true);
   assert.equal(watch.durationSec, 15);
   assert.equal(watch.live, false);
+});
+
+
+test('parseArgs parses v1.1.0 watchlist, webhook dry-run, and export flags', () => {
+  const watch = parseArgs([
+    'watch',
+    '--wallets',
+    '0x1111111111111111111111111111111111111111',
+    '--wallets-file',
+    './whales.txt',
+    '--min-usd',
+    '25000',
+    '--webhook',
+    'https://hooks.example.com/whale',
+    '--webhook-dry-run',
+    '--out',
+    '/tmp/fills.jsonl',
+    '--format',
+    'jsonl',
+  ]);
+  assert.equal(watch.command, 'watch');
+  assert.deepEqual(watch.addresses, ['0x1111111111111111111111111111111111111111']);
+  assert.equal(watch.walletsFile, './whales.txt');
+  assert.equal(watch.minUsd, 25_000);
+  assert.equal(watch.webhookDryRun, true);
+  assert.equal(watch.out, '/tmp/fills.jsonl');
+  assert.equal(watch.format, 'jsonl');
+
+  const liq = parseArgs([
+    'liquidations',
+    '--wallets-file',
+    './whales.json',
+    '--out',
+    '/tmp/risks.csv',
+    '--format',
+    'csv',
+  ]);
+  assert.equal(liq.command, 'liquidations');
+  assert.equal(liq.walletsFile, './whales.json');
+  assert.equal(liq.out, '/tmp/risks.csv');
+  assert.equal(liq.format, 'csv');
+
+  const trades = parseArgs([
+    'trades',
+    '--webhook-dry-run',
+    '--out',
+    '/tmp/trades.csv',
+  ]);
+  assert.equal(trades.command, 'trades');
+  assert.equal(trades.webhookDryRun, true);
+  assert.equal(trades.out, '/tmp/trades.csv');
+  assert.equal(trades.format, undefined);
+
+  assert.throws(() => parseArgs(['watch', '--format', 'xml']), /--format/);
+});
+
+test('parseWatchlistContent parses plain text comments, labels, and deduplicates addresses', () => {
+  const addrA = '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const addrB = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const addrC = '0xcccccccccccccccccccccccccccccccccccccccc';
+  const text = [
+    '# Tracked Hyperliquid whales',
+    '',
+    addrA + ' # Top BTC Whale',
+    addrA.toLowerCase() + ' # Duplicate ignored',
+    addrB + ',ETH Swing Trader',
+    addrC + '   SOL Perp Desk',
+  ].join('\n');
+
+  const entries = parseWatchlistContent(text, 'whales.txt');
+  assert.equal(entries.length, 3);
+  assert.deepEqual(entries[0], { address: addrA.toLowerCase(), label: 'Top BTC Whale' });
+  assert.deepEqual(entries[1], { address: addrB, label: 'ETH Swing Trader' });
+  assert.deepEqual(entries[2], { address: addrC, label: 'SOL Perp Desk' });
+});
+
+test('parseWatchlistContent parses JSON arrays and objects and validates addresses', () => {
+  const addr1 = '0x111111111111111111111111111111111111abcd';
+  const addr2 = '0x2222222222222222222222222222222222222222';
+
+  const fromArray = parseWatchlistContent(
+    JSON.stringify([
+      addr1,
+      { address: '0x' + addr1.slice(2).toUpperCase(), label: 'Desk Alpha' },
+      { wallet: addr2, name: 'Desk Beta' },
+    ]),
+    'whales.json',
+  );
+  assert.deepEqual(fromArray, [
+    { address: addr1, label: 'Desk Alpha' },
+    { address: addr2, label: 'Desk Beta' },
+  ]);
+
+  const fromObj = parseWatchlistContent(
+    JSON.stringify({ wallets: [{ address: addr2, label: 'Vault 2' }] }),
+    'whales.json',
+  );
+  assert.deepEqual(fromObj, [{ address: addr2, label: 'Vault 2' }]);
+
+  assert.throws(() => parseWatchlistContent('# comments only\n\n'), /contains no wallet addresses/);
+  assert.throws(() => parseWatchlistContent('0xnotvalid # bad'), /42 character hex address/);
+  assert.throws(() => parseWatchlistContent('{bad json'), /Invalid JSON/);
+});
+
+test('loadWatchlistFile and mergeWatchlists combine file and CLI addresses', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hl-whale-watchlist-'));
+  try {
+    const filePath = join(dir, 'wallets.txt');
+    const addr1 = '0x1111111111111111111111111111111111111111';
+    const addr2 = '0x2222222222222222222222222222222222222222';
+    writeFileSync(filePath, addr1 + ' # Whale One\n', 'utf8');
+
+    const fromFile = loadWatchlistFile(filePath);
+    const merged = mergeWatchlists(fromFile, [
+      { address: '0x' + addr1.slice(2).toUpperCase(), label: null },
+      { address: addr2, label: null },
+    ]);
+    assert.deepEqual(merged, [
+      { address: addr1, label: 'Whale One' },
+      { address: addr2, label: null },
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('webhook payload formatting, threshold filtering, dry-run callback, and retry behaviour', async () => {
+  assert.equal(shouldAlertForNotional(50_000, 50_000), true);
+  assert.equal(shouldAlertForNotional(49_999.99, 50_000), false);
+  assert.equal(shouldAlertForNotional(Number.NaN, 10_000), false);
+
+  const payload = {
+    source: 'hyperliquid-whale-tracker' as const,
+    network: 'mainnet' as const,
+    kind: 'whale_fill' as const,
+    timestamp: '2026-12-21 09:00:00Z',
+    summary: 'BTC Open Long $250K',
+    data: { coin: 'BTC', notionalUsd: 250_000 },
+  };
+  const formatted = JSON.parse(formatWebhookBody(payload)) as Record<string, unknown>;
+  assert.equal(formatted.content, payload.summary);
+  assert.equal(formatted.text, payload.summary);
+  assert.equal(formatted.kind, 'whale_fill');
+
+  let dryRunPrinted = '';
+  const dryRes = await dispatchWebhook('https://hooks.example.com/whale', payload, {
+    live: true,
+    dryRun: true,
+    onDryRun: (body) => {
+      dryRunPrinted = body;
+    },
+  });
+  assert.equal(dryRes.sent, false);
+  assert.equal(dryRes.dryRun, true);
+  assert.equal(dryRes.attempts, 0);
+  assert.ok(dryRunPrinted.includes('BTC Open Long $250K'));
+
+  // Retries on 503 then succeeds on attempt 2.
+  let calls = 0;
+  const retryFetch: typeof fetch = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Response('temporary overload', { status: 503 });
+    }
+    return new Response(null, { status: 204 });
+  };
+  const okRes = await dispatchWebhook('https://hooks.example.com/whale', payload, {
+    live: true,
+    maxRetries: 2,
+    retryDelayMs: 0,
+    fetchFn: retryFetch,
+  });
+  assert.equal(okRes.sent, true);
+  assert.equal(okRes.status, 204);
+  assert.equal(okRes.attempts, 2);
+
+  // Does not retry on 400 client error.
+  let badCalls = 0;
+  const badFetch: typeof fetch = async () => {
+    badCalls += 1;
+    return new Response('bad request', { status: 400 });
+  };
+  await assert.rejects(
+    () =>
+      dispatchWebhook('https://hooks.example.com/whale', payload, {
+        live: true,
+        maxRetries: 2,
+        retryDelayMs: 0,
+        fetchFn: badFetch,
+      }),
+    /HTTP 400/,
+  );
+  assert.equal(badCalls, 1);
+});
+
+test('structured export formats JSONL and escapes CSV fields accurately', () => {
+  assert.equal(resolveExportFormat('/tmp/out.csv'), 'csv');
+  assert.equal(resolveExportFormat('/tmp/out.jsonl'), 'jsonl');
+  assert.equal(resolveExportFormat('/tmp/out.txt', 'csv'), 'csv');
+
+  assert.equal(formatJsonlLine({ coin: 'BTC', usd: 100 }), '{"coin":"BTC","usd":100}\n');
+  assert.equal(escapeCsvField(null), '');
+  assert.equal(escapeCsvField('plain'), 'plain');
+  assert.equal(escapeCsvField('Desk, "Alpha"'), '"Desk, ""Alpha"""');
+  assert.equal(escapeCsvField('line1\nline2'), '"line1\nline2"');
+
+  const row = formatCsvRow(['coin', 'label', 'usd'], {
+    coin: 'ETH',
+    label: 'Whale, "One"',
+    usd: 125000,
+  });
+  assert.equal(row, 'ETH,"Whale, ""One""",125000\n');
+
+  const dir = mkdtempSync(join(tmpdir(), 'hl-whale-export-'));
+  try {
+    const csvPath = join(dir, 'nested', 'fills.csv');
+    const csvExporter = new StructuredExporter(csvPath, 'csv', ['coin', 'label', 'notionalUsd']);
+    csvExporter.append({ coin: 'BTC', label: 'Top, Whale', notionalUsd: 100000 });
+    csvExporter.append({ coin: 'SOL', label: null, notionalUsd: 55000 });
+    assert.equal(csvExporter.count, 2);
+
+    const csvText = readFileSync(csvPath, 'utf8');
+    assert.equal(
+      csvText,
+      'coin,label,notionalUsd\nBTC,"Top, Whale",100000\nSOL,,55000\n',
+    );
+
+    // Re-opening exporter on existing CSV should not duplicate the header row.
+    const csvExporter2 = new StructuredExporter(csvPath, 'csv', ['coin', 'label', 'notionalUsd']);
+    csvExporter2.append({ coin: 'HYPE', label: 'Desk "B"', notionalUsd: 75000 });
+    const csvLines = readFileSync(csvPath, 'utf8').trim().split('\n');
+    assert.equal(csvLines.length, 4);
+    assert.equal(csvLines[0], 'coin,label,notionalUsd');
+    assert.equal(csvLines[3], 'HYPE,"Desk ""B""",75000');
+
+    const jsonlPath = join(dir, 'fills.jsonl');
+    const jsonlExporter = new StructuredExporter(jsonlPath, 'jsonl', ['coin', 'notionalUsd']);
+    jsonlExporter.append({ coin: 'BTC', notionalUsd: 100000 });
+    jsonlExporter.append({ coin: 'ETH', notionalUsd: 80000 });
+    const jsonlLines = readFileSync(jsonlPath, 'utf8').trim().split('\n');
+    assert.equal(jsonlLines.length, 2);
+    assert.deepEqual(JSON.parse(jsonlLines[0] ?? ''), { coin: 'BTC', notionalUsd: 100000 });
+    assert.deepEqual(JSON.parse(jsonlLines[1] ?? ''), { coin: 'ETH', notionalUsd: 80000 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

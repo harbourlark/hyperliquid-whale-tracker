@@ -1,6 +1,6 @@
 {
   "name": "hyperliquid-whale-tracker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "TypeScript CLI for tracking Hyperliquid whales, large trades, leaderboard traders, wallet positions, and liquidation risk in real time via @siebly/hyperliquid-api.",
   "type": "module",
   "bin": {

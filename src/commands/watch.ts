@@ -1,33 +1,86 @@
 import type { WatchOptions } from '../args.js';
 import { createWebsocketClient, networkLabel, parseAddressList } from '../client.js';
+import { resolveExportFormat, StructuredExporter } from '../export.js';
 import { formatCompactUsd, formatPrice, formatSize, formatTimeIso, formatUsd, shortAddress } from '../format.js';
 import { fetchLeaderboardWhales } from '../leaderboard.js';
-import { dispatchWebhook, validateWebhookUrl } from '../webhook.js';
+import { loadWatchlistFile, mergeWatchlists, type WatchlistEntry } from '../watchlist.js';
+import { dispatchWebhook, shouldAlertForNotional, validateWebhookUrl } from '../webhook.js';
+
+export const WATCH_EXPORT_COLUMNS = [
+  'network',
+  'type',
+  'isSnapshot',
+  'wallet',
+  'label',
+  'time',
+  'isoTime',
+  'coin',
+  'dir',
+  'side',
+  'px',
+  'sz',
+  'notionalUsd',
+  'closedPnl',
+  'hash',
+] as const;
 
 export async function runWatch(options: WatchOptions): Promise<void> {
   const network = networkLabel(options.testnet);
   const webhookUrl = options.webhook ?? process.env.WHALE_WEBHOOK_URL?.trim();
   const validatedWebhook = webhookUrl ? validateWebhookUrl(webhookUrl) : undefined;
+  const webhookEnabled = Boolean(validatedWebhook) || options.webhookDryRun;
+  const isWebhookLive = Boolean(validatedWebhook) && options.live && !options.webhookDryRun;
 
-  let addresses: string[];
+  const explicitLists: WatchlistEntry[][] = [];
+  if (options.walletsFile) {
+    explicitLists.push(loadWatchlistFile(options.walletsFile));
+  }
   if (options.addresses && options.addresses.length > 0) {
-    addresses = parseAddressList(options.addresses.join(','));
+    explicitLists.push(
+      parseAddressList(options.addresses.join(',')).map((address) => ({
+        address,
+        label: null,
+      })),
+    );
+  }
+
+  let watchlist: WatchlistEntry[];
+  if (explicitLists.length > 0) {
+    watchlist = mergeWatchlists(...explicitLists);
   } else if (options.top !== undefined) {
     const { whales } = await fetchLeaderboardWhales(options.testnet, 'day', {
       minAccountValue: 100_000,
       sort: 'volume',
       limit: options.top,
     });
-    addresses = whales.map((w) => w.address);
+    watchlist = whales.map((w) => ({ address: w.address, label: w.displayName }));
   } else if (process.env.HYPERLIQUID_WHALE_ADDRESS?.trim()) {
-    addresses = parseAddressList(process.env.HYPERLIQUID_WHALE_ADDRESS);
+    watchlist = parseAddressList(process.env.HYPERLIQUID_WHALE_ADDRESS).map((address) => ({
+      address,
+      label: null,
+    }));
   } else {
-    throw new Error('Pass --address 0x..., --addresses 0x...,0x..., or --top <n> to watch whale fills.');
+    throw new Error(
+      'Pass --wallets 0x..., --wallets-file <path>, --address 0x..., or --top <n> to watch whale fills.',
+    );
   }
 
-  if (addresses.length === 0) {
+  if (watchlist.length === 0) {
     throw new Error('No whale addresses resolved for watch.');
   }
+
+  const labelByAddress = new Map<string, string | null>(
+    watchlist.map((entry) => [entry.address, entry.label]),
+  );
+  const addresses = watchlist.map((entry) => entry.address);
+
+  const exporter = options.out
+    ? new StructuredExporter(
+        options.out,
+        resolveExportFormat(options.out, options.format),
+        WATCH_EXPORT_COLUMNS,
+      )
+    : undefined;
 
   const ws = createWebsocketClient(options.testnet);
 
@@ -44,13 +97,17 @@ export async function runWatch(options: WatchOptions): Promise<void> {
         (options.durationSec ? ', ' + options.durationSec + 's window' : ', Ctrl+C to stop') +
         ')',
     );
-    if (validatedWebhook) {
+    if (webhookEnabled) {
       console.log(
         'Webhook alerts: ' +
-          (options.live ? 'LIVE POST enabled' : 'DRY-RUN (pass --live to POST)') +
-          ' -> ' +
-          validatedWebhook,
+          (isWebhookLive
+            ? 'LIVE POST enabled -> ' + validatedWebhook
+            : 'DRY-RUN' +
+              (validatedWebhook ? ' -> ' + validatedWebhook : ' (printing JSON payloads)')),
       );
+    }
+    if (exporter) {
+      console.log('Exporting fills (' + exporter.format + ') -> ' + exporter.filePath);
     }
     console.log('');
   }
@@ -65,11 +122,12 @@ export async function runWatch(options: WatchOptions): Promise<void> {
       return;
     }
     const wallet = event.data.user.toLowerCase();
+    const label = labelByAddress.get(wallet) ?? null;
     for (const fill of event.data.fills) {
       const px = Number(fill.px);
       const sz = Number(fill.sz);
       const notionalUsd = Number.isFinite(px) && Number.isFinite(sz) ? px * sz : 0;
-      if (notionalUsd < options.minUsd) {
+      if (!shouldAlertForNotional(notionalUsd, options.minUsd)) {
         continue;
       }
       fillCount += 1;
@@ -79,6 +137,7 @@ export async function runWatch(options: WatchOptions): Promise<void> {
         type: 'whale_fill',
         isSnapshot: Boolean(event.data.isSnapshot),
         wallet,
+        label,
         time: fill.time,
         isoTime: formatTimeIso(fill.time),
         coin: fill.coin,
@@ -90,10 +149,11 @@ export async function runWatch(options: WatchOptions): Promise<void> {
         closedPnl: Number.isFinite(closedPnl) ? closedPnl : 0,
         hash: fill.hash,
       };
+      const walletTag = label ? label + ' (' + shortAddress(wallet) + ')' : shortAddress(wallet);
       const summary =
         record.isoTime +
         '  ' +
-        shortAddress(wallet) +
+        walletTag +
         '  ' +
         record.coin.padEnd(6) +
         '  ' +
@@ -114,7 +174,11 @@ export async function runWatch(options: WatchOptions): Promise<void> {
         console.log(summary);
       }
 
-      if (validatedWebhook && !record.isSnapshot) {
+      if (exporter) {
+        exporter.append(record);
+      }
+
+      if (webhookEnabled && !record.isSnapshot) {
         void dispatchWebhook(
           validatedWebhook,
           {
@@ -125,7 +189,20 @@ export async function runWatch(options: WatchOptions): Promise<void> {
             summary,
             data: record,
           },
-          options.live,
+          {
+            live: isWebhookLive,
+            dryRun: options.webhookDryRun,
+            onDryRun: options.webhookDryRun
+              ? (body) => {
+                  const line = '[webhook dry-run] ' + body;
+                  if (options.json) {
+                    console.error(line);
+                  } else {
+                    console.log(line);
+                  }
+                }
+              : undefined,
+          },
         ).catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
           console.error('Webhook delivery error: ' + message);
@@ -149,7 +226,12 @@ export async function runWatch(options: WatchOptions): Promise<void> {
       if (!options.json) {
         console.log('');
         console.log(
-          'Received ' + fillCount + ' matching whale fill' + (fillCount === 1 ? '' : 's') + '.',
+          'Received ' +
+            fillCount +
+            ' matching whale fill' +
+            (fillCount === 1 ? '' : 's') +
+            (exporter ? ' (exported ' + exporter.count + ' to ' + exporter.filePath + ')' : '') +
+            '.',
         );
       }
       resolve();

@@ -1,7 +1,24 @@
 import type { TradesOptions } from '../args.js';
 import { createWebsocketClient, networkLabel } from '../client.js';
+import { resolveExportFormat, StructuredExporter } from '../export.js';
 import { formatCompactUsd, formatPrice, formatSize, formatTimeIso, formatUsd, shortAddress } from '../format.js';
-import { dispatchWebhook, validateWebhookUrl } from '../webhook.js';
+import { dispatchWebhook, shouldAlertForNotional, validateWebhookUrl } from '../webhook.js';
+
+export const TRADES_EXPORT_COLUMNS = [
+  'network',
+  'type',
+  'time',
+  'isoTime',
+  'coin',
+  'side',
+  'px',
+  'sz',
+  'notionalUsd',
+  'buyer',
+  'seller',
+  'hash',
+  'tid',
+] as const;
 
 export interface WhaleTradeRecord {
   network: 'mainnet' | 'testnet';
@@ -39,7 +56,7 @@ export function evaluateWhaleTrade(
     return null;
   }
   const notionalUsd = px * sz;
-  if (notionalUsd < minUsd) {
+  if (!shouldAlertForNotional(notionalUsd, minUsd)) {
     return null;
   }
   const buyer = trade.users?.[0] ? trade.users[0].toLowerCase() : null;
@@ -65,6 +82,17 @@ export async function runTrades(options: TradesOptions): Promise<void> {
   const network = networkLabel(options.testnet);
   const webhookUrl = options.webhook ?? process.env.WHALE_WEBHOOK_URL?.trim();
   const validatedWebhook = webhookUrl ? validateWebhookUrl(webhookUrl) : undefined;
+  const webhookEnabled = Boolean(validatedWebhook) || options.webhookDryRun;
+  const isWebhookLive = Boolean(validatedWebhook) && options.live && !options.webhookDryRun;
+
+  const exporter = options.out
+    ? new StructuredExporter(
+        options.out,
+        resolveExportFormat(options.out, options.format),
+        TRADES_EXPORT_COLUMNS,
+      )
+    : undefined;
+
   const ws = createWebsocketClient(options.testnet);
 
   if (!options.json) {
@@ -78,13 +106,17 @@ export async function runTrades(options: TradesOptions): Promise<void> {
         (options.durationSec ? ', ' + options.durationSec + 's window' : ', Ctrl+C to stop') +
         ')',
     );
-    if (validatedWebhook) {
+    if (webhookEnabled) {
       console.log(
         'Webhook alerts: ' +
-          (options.live ? 'LIVE POST enabled' : 'DRY-RUN (pass --live to POST)') +
-          ' -> ' +
-          validatedWebhook,
+          (isWebhookLive
+            ? 'LIVE POST enabled -> ' + validatedWebhook
+            : 'DRY-RUN' +
+              (validatedWebhook ? ' -> ' + validatedWebhook : ' (printing JSON payloads)')),
       );
+    }
+    if (exporter) {
+      console.log('Exporting trades (' + exporter.format + ') -> ' + exporter.filePath);
     }
     console.log('');
   }
@@ -127,7 +159,11 @@ export async function runTrades(options: TradesOptions): Promise<void> {
         console.log(summary);
       }
 
-      if (validatedWebhook) {
+      if (exporter) {
+        exporter.append(record as unknown as Record<string, unknown>);
+      }
+
+      if (webhookEnabled) {
         void dispatchWebhook(
           validatedWebhook,
           {
@@ -138,7 +174,20 @@ export async function runTrades(options: TradesOptions): Promise<void> {
             summary,
             data: record as unknown as Record<string, unknown>,
           },
-          options.live,
+          {
+            live: isWebhookLive,
+            dryRun: options.webhookDryRun,
+            onDryRun: options.webhookDryRun
+              ? (body) => {
+                  const line = '[webhook dry-run] ' + body;
+                  if (options.json) {
+                    console.error(line);
+                  } else {
+                    console.log(line);
+                  }
+                }
+              : undefined,
+          },
         ).catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
           console.error('Webhook delivery error: ' + message);
@@ -166,7 +215,9 @@ export async function runTrades(options: TradesOptions): Promise<void> {
             (matchedCount === 1 ? '' : 's') +
             ' totalling ' +
             formatCompactUsd(totalNotional) +
-            ' USD.',
+            ' USD' +
+            (exporter ? ' (exported ' + exporter.count + ' to ' + exporter.filePath + ')' : '') +
+            '.',
         );
       }
       resolve();
