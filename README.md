@@ -22,6 +22,19 @@ Every command supports `--testnet` and `--json` (or NDJSON for streaming command
 
 Requires Node.js 20 or newer.
 
+From npm, with Node.js 20 or newer:
+
+```bash
+# Run without installing
+npx --yes hyperliquid-whale-tracker --help
+
+# Or install globally, which adds the hl-whale command
+npm install -g hyperliquid-whale-tracker
+hl-whale --help
+```
+
+Or from a clone of this repository:
+
 ```bash
 git clone https://github.com/harbourlark/hyperliquid-whale-tracker.git
 cd hyperliquid-whale-tracker
