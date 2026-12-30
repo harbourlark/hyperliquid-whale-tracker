@@ -14,6 +14,7 @@ No API key or private key is required. Every command reads live public on-chain 
 | `leaderboard` | Rank top Hyperliquid leaderboard wallets by PnL, ROI, volume, or account value | Public stats JSON |
 | `wallet` | Inspect a public `0x...` wallet: equity, margin ratio, positions, liquidation distances, open orders, and recent fills | REST (`getPerpAccountSummary`, `getAllMids`, `getOpenOrders`, `getUserFills`) |
 | `liquidations` | Scan top leaderboard or custom whale watchlists and rank open positions closest to liquidation | REST (`getAllMids`, `getPerpAccountSummary`) |
+| `funding` | Summarise funding payments received and paid by public wallets | REST (`getUserFundingHistory`) |
 | `exposure` | Aggregate whale long and short positions by perpetual market and compare saved snapshots across the default and HIP-3 DEXs | REST (`getPerpAccountSummary`, `getPerpDexs`) |
 | `watch` | Stream live `userFills` for labelled whale watchlists or public `0x...` wallets | WebSocket (`userFills`) |
 
@@ -214,6 +215,17 @@ node dist/cli.js exposure --wallets-file ./whales.txt --all-dexes --coins BTC,ET
 - `--json`, `--testnet`.
 
 The value of a change is the absolute size change multiplied by the current position price, or by the previous price when a position was closed. Price movements alone are not treated as position changes. If a request fails, that wallet and DEX are excluded from the comparison, the command exits with code 2, and no snapshot is saved or replaced.
+
+### `funding`
+
+Read funding payments for one or more public wallets and group them by wallet and market. Positive amounts are funding received; negative net amounts mean the wallet paid more funding than it received.
+
+```sh
+hl-whale funding --address 0x... --days 7
+hl-whale funding --wallets-file ./whales.txt --days 30 --coins BTC,ETH,xyz:TSLA --details --out ./funding.csv
+```
+
+The command reads 7 days by default, supports 1 to 90 days and up to 50 wallets, and follows paginated responses. Exports contain a summary unless `--details` is set. Funding exports never overwrite an existing file. If one wallet cannot be read, the remaining wallets are still reported and the command exits with status 1.
 
 ## Development
 

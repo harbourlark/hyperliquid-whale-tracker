@@ -83,6 +83,17 @@ export interface ExposureOptions extends BaseOptions {
   exportData: 'positions' | 'changes';
 }
 
+export interface FundingOptions extends BaseOptions {
+  command: 'funding';
+  wallets?: string;
+  walletsFile?: string;
+  days: number;
+  coins: string[];
+  details: boolean;
+  out?: string;
+  format?: ExportFormat;
+}
+
 export interface HelpOptions {
   command: 'help';
 }
@@ -94,6 +105,7 @@ export type CliOptions =
   | LiquidationsOptions
   | WatchOptions
   | ExposureOptions
+  | FundingOptions
   | HelpOptions;
 
 const VALID_WINDOWS = new Set<LeaderboardWindow>(['day', 'week', 'month', 'allTime']);
@@ -171,6 +183,8 @@ export function parseArgs(argv: string[]): CliOptions {
       live = true;
     } else if (token === '--webhook-dry-run') {
       webhookDryRun = true;
+    } else if (command === 'funding' && token === '--details') {
+      values.set(token, 'true');
     } else if (command === 'exposure' && (token === '--update' || token === '--all-dexes')) {
       values.set(token, 'true');
     } else if (token === '--include-snapshot') {
@@ -255,6 +269,49 @@ export function parseArgs(argv: string[]): CliOptions {
         json,
         ...(address !== undefined ? { address } : {}),
         fills,
+      };
+    }
+
+    case 'funding': {
+      const allowed = new Set(['--wallets', '--addresses', '--address', '--wallets-file', '--days', '--coins', '--details', '--out', '--format']);
+      for (const flag of values.keys()) {
+        if (!allowed.has(flag)) throw new Error('Unknown option for funding: ' + flag);
+      }
+      if (live || webhookDryRun || includeSnapshot) {
+        throw new Error('The funding command is read-only and does not support --live, --webhook-dry-run or --include-snapshot');
+      }
+      const walletFlags = ['--wallets', '--addresses', '--address'].filter((f) => values.has(f));
+      const addresses = walletFlags.flatMap((f) => {
+        const raw = values.get(f) ?? '';
+        const list = raw.split(',').map((a) => a.trim()).filter(Boolean);
+        if (!list.length) throw new Error(f + ' must include at least one wallet address');
+        return list;
+      });
+      const days = values.has('--days') ? parsePositiveInt(values.get('--days') ?? '', '--days') : 7;
+      if (days > 90) throw new Error('--days must be at most 90');
+      const coins = values.has('--coins')
+        ? [...new Set((values.get('--coins') ?? '').split(',').map((c) => {
+            const item = c.trim();
+            const colon = item.indexOf(':');
+            return colon >= 0 ? item.slice(0, colon).toLowerCase() + ':' + item.slice(colon + 1).toUpperCase() : item.toUpperCase();
+          }).filter(Boolean))]
+        : [];
+      if (values.has('--coins') && coins.length === 0) throw new Error('--coins must include at least one symbol');
+      const walletsFile = values.get('--wallets-file');
+      const out = values.get('--out');
+      const format = parseFormat(values.get('--format'));
+      if (format && !out) throw new Error('--format requires --out');
+      return {
+        command: 'funding',
+        testnet,
+        json,
+        ...(addresses.length ? { wallets: addresses.join(',') } : {}),
+        ...(walletsFile !== undefined ? { walletsFile } : {}),
+        days,
+        coins,
+        details: values.has('--details'),
+        ...(out !== undefined ? { out } : {}),
+        ...(format !== undefined ? { format } : {}),
       };
     }
 
@@ -435,13 +492,14 @@ export function helpText(): string {
     '  leaderboard   Rank top Hyperliquid leaderboard whales by equity, PnL, ROI, or volume',
     '  wallet        Inspect a public 0x wallet: positions, liquidation distance, orders, fills',
     '  liquidations  Scan whale wallets and rank open positions closest to liquidation',
+    '  funding       Summarise funding payments received and paid by public wallets',
     '  exposure      Aggregate whale long and short exposure, and compare saved position snapshots',
     '  watch         Stream live userFills for one or more public 0x whale wallets',
     '',
     'Common options:',
     '  --testnet          Use Hyperliquid testnet endpoints instead of mainnet',
     '  --json             Emit structured JSON (or NDJSON for streaming commands)',
-    '  --wallets-file     Load labelled 0x wallet addresses from a text or JSON file (watch, liquidations, exposure)',
+    '  --wallets-file     Load labelled 0x wallet addresses from a text or JSON file (watch, liquidations, exposure, funding)',
     '  --wallets          Comma-separated 0x wallet addresses (alias for --addresses)',
     '  --webhook <url>    POST JSON alerts for fills/trades above --min-usd (requires --live to send)',
     '  --webhook-dry-run  Format and print webhook alert payloads without sending HTTP requests',
@@ -456,9 +514,15 @@ export function helpText(): string {
     '  --all-dexes        Read the default perpetual DEX and all HIP-3 DEXs',
     '  --export <data>    Data written to --out: positions (default) or changes',
     '',
+    'Funding options:',
+    '  --days <n>         Number of days to read, from 1 to 90 (default: 7)',
+    '  --coins <names>    Filter markets, for example BTC,ETH,xyz:TSLA',
+    '  --details          Include individual payments in JSON and export them with --out',
+    '',
     'Examples:',
     '  hl-whale trades --coins BTC,ETH,SOL,HYPE --min-usd 50000 --out ./trades.jsonl --duration 15',
     '  hl-whale leaderboard --window month --sort account-value --limit 15',
+    '  hl-whale funding --wallets-file ./whales.txt --days 7 --out ./funding.csv',
     '  hl-whale wallet --address 0x... --fills 10',
     '  hl-whale liquidations --wallets-file ./whales.txt --out ./risks.csv --format csv',
     '  hl-whale exposure --top 10 --snapshot ./whales.json',

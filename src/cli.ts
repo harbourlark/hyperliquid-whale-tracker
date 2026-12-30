@@ -6,6 +6,7 @@ import { runLiquidations } from './commands/liquidations.js';
 import { runExposure } from './commands/exposure.js';
 import { runTrades } from './commands/trades.js';
 import { runWallet } from './commands/wallet.js';
+import { runFunding } from './commands/funding.js';
 import { runWatch } from './commands/watch.js';
 
 process.stdout.on('error', (err: NodeJS.ErrnoException) => {
@@ -33,6 +34,9 @@ async function main(): Promise<void> {
       return;
     case 'liquidations':
       await runLiquidations(options);
+      return;
+    case 'funding':
+      await runFunding(options);
       return;
     case 'exposure':
       await runExposure(options);
