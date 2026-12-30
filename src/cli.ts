@@ -3,6 +3,7 @@ import { helpText, parseArgs } from './args.js';
 import { loadDotEnv } from './client.js';
 import { runLeaderboard } from './commands/leaderboard.js';
 import { runLiquidations } from './commands/liquidations.js';
+import { runExposure } from './commands/exposure.js';
 import { runTrades } from './commands/trades.js';
 import { runWallet } from './commands/wallet.js';
 import { runWatch } from './commands/watch.js';
@@ -32,6 +33,9 @@ async function main(): Promise<void> {
       return;
     case 'liquidations':
       await runLiquidations(options);
+      return;
+    case 'exposure':
+      await runExposure(options);
       return;
     case 'watch':
       await runWatch(options);

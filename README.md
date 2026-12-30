@@ -14,6 +14,7 @@ No API key or private key is required. Every command reads live public on-chain 
 | `leaderboard` | Rank top Hyperliquid leaderboard wallets by PnL, ROI, volume, or account value | Public stats JSON |
 | `wallet` | Inspect a public `0x...` wallet: equity, margin ratio, positions, liquidation distances, open orders, and recent fills | REST (`getPerpAccountSummary`, `getAllMids`, `getOpenOrders`, `getUserFills`) |
 | `liquidations` | Scan top leaderboard or custom whale watchlists and rank open positions closest to liquidation | REST (`getAllMids`, `getPerpAccountSummary`) |
+| `exposure` | Aggregate whale long and short positions by perpetual market and compare saved snapshots across the default and HIP-3 DEXs | REST (`getPerpAccountSummary`, `getPerpDexs`) |
 | `watch` | Stream live `userFills` for labelled whale watchlists or public `0x...` wallets | WebSocket (`userFills`) |
 
 Every command supports `--testnet` and `--json` (or NDJSON for streaming commands). Watchlist files (`--wallets-file`), structured JSONL/CSV export (`--out`, `--format`), and webhook alert delivery (`--webhook`, `--webhook-dry-run`, `--live`) are built in for monitoring and backtesting workflows.
@@ -182,6 +183,37 @@ Streaming Hyperliquid mainnet whale trades for BTC, ETH, SOL, HYPE (min $10,000,
 - `--webhook <url>`, `--webhook-dry-run`, `--live`: deliver or preview JSON webhook alerts for live fills above `--min-usd`.
 - `--out <path>`, `--format <jsonl|csv>`: append matching whale fills to a JSONL or CSV file.
 - `--json`, `--testnet`.
+
+### `exposure`
+
+Show the combined long and short perpetual exposure of several whale wallets, grouped by market. Without wallet options, the command reads the top 10 leaderboard wallets by monthly trading volume.
+
+```bash
+node dist/cli.js exposure --top 10 --snapshot ./whales.json
+
+# Run again later to see positions that were opened, closed, increased, decreased or flipped
+node dist/cli.js exposure --snapshot ./whales.json --out ./changes.csv --export changes
+
+# Include all HIP-3 perpetual DEXs for a custom watchlist
+node dist/cli.js exposure --wallets-file ./whales.txt --all-dexes --coins BTC,ETH --json
+```
+
+- `--wallets`, `--addresses`, `--address`, `--wallets-file`: custom public wallets.
+- `--top <n>`: number of leaderboard wallets (default `10`).
+- `--window <day|week|month|allTime>`: leaderboard window (default `month`).
+- `--sort <account-value|pnl|roi|volume>`: leaderboard ranking (default `volume`).
+- `--min-account-value <usd>`: minimum leaderboard account value (default `100000`).
+- `--dexes <names>`: read only the named HIP-3 perpetual DEXs, for example `xyz`. By default, only the main perpetual DEX is read.
+- `--all-dexes`: read the main perpetual DEX and every HIP-3 DEX.
+- `--coins <coins>`: filter displayed and exported data to these markets.
+- `--min-usd <usd>`: minimum gross market exposure, position value in the positions export, or position change value.
+- `--limit <n>`: maximum number of markets and changes displayed (default `25`).
+- `--snapshot <path>`: save a snapshot if the file does not exist. Later runs reuse its wallets and DEXs and show changes since that snapshot. Filters do not change the saved data.
+- `--update`: replace the baseline snapshot with the current positions after comparing them. Without this flag, later runs keep comparing with the same baseline.
+- `--out <path>`, `--format <jsonl|csv>`, `--export <positions|changes>`: append individual positions or position changes to a file.
+- `--json`, `--testnet`.
+
+The value of a change is the absolute size change multiplied by the current position price, or by the previous price when a position was closed. Price movements alone are not treated as position changes. If a request fails, that wallet and DEX are excluded from the comparison, the command exits with code 2, and no snapshot is saved or replaced.
 
 ## Development
 

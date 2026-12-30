@@ -62,6 +62,27 @@ export interface WatchOptions extends BaseOptions {
   format?: ExportFormat;
 }
 
+export interface ExposureOptions extends BaseOptions {
+  command: 'exposure';
+  addresses?: string[];
+  walletsFile?: string;
+  top: number;
+  window: LeaderboardWindow;
+  sortWallets: LeaderboardSort;
+  minAccountValue: number;
+  dexes: string[];
+  allDexes: boolean;
+  selectionProvided: boolean;
+  coins: string[];
+  minUsd: number;
+  limit: number;
+  snapshot?: string;
+  update: boolean;
+  out?: string;
+  format?: ExportFormat;
+  exportData: 'positions' | 'changes';
+}
+
 export interface HelpOptions {
   command: 'help';
 }
@@ -72,6 +93,7 @@ export type CliOptions =
   | WalletOptions
   | LiquidationsOptions
   | WatchOptions
+  | ExposureOptions
   | HelpOptions;
 
 const VALID_WINDOWS = new Set<LeaderboardWindow>(['day', 'week', 'month', 'allTime']);
@@ -149,6 +171,8 @@ export function parseArgs(argv: string[]): CliOptions {
       live = true;
     } else if (token === '--webhook-dry-run') {
       webhookDryRun = true;
+    } else if (command === 'exposure' && (token === '--update' || token === '--all-dexes')) {
+      values.set(token, 'true');
     } else if (token === '--include-snapshot') {
       includeSnapshot = true;
     } else if (token.startsWith('--')) {
@@ -323,6 +347,75 @@ export function parseArgs(argv: string[]): CliOptions {
       };
     }
 
+    case 'exposure': {
+      const allowed = new Set([
+        '--wallets', '--addresses', '--address', '--wallets-file', '--top', '--window', '--sort',
+        '--min-account-value', '--dexes', '--all-dexes', '--coins', '--min-usd', '--limit',
+        '--snapshot', '--update', '--out', '--format', '--export',
+      ]);
+      for (const flag of values.keys()) {
+        if (!allowed.has(flag)) throw new Error('Unknown option for exposure: ' + flag);
+      }
+      if (live || webhookDryRun || includeSnapshot) {
+        throw new Error('The exposure command is read-only and does not support --live, --webhook-dry-run or --include-snapshot');
+      }
+      const walletFlags = ['--wallets', '--addresses', '--address'].filter((f) => values.has(f));
+      const addresses = walletFlags.flatMap((f) => {
+        const raw = values.get(f) ?? '';
+        const list = raw.split(',').map((a) => a.trim()).filter(Boolean);
+        if (!list.length) throw new Error(f + ' must include at least one wallet address');
+        return list;
+      });
+      const walletsFile = values.get('--wallets-file');
+      const windowRaw = (values.get('--window') ?? 'month') as LeaderboardWindow;
+      if (!VALID_WINDOWS.has(windowRaw)) throw new Error('--window must be one of: day, week, month, allTime');
+      const sortRaw = (values.get('--sort') ?? 'volume') as LeaderboardSort;
+      if (!VALID_SORTS.has(sortRaw)) throw new Error('--sort must be one of: account-value, pnl, roi, volume');
+      const list = (flag: string): string[] => {
+        if (!values.has(flag)) return [];
+        const items = (values.get(flag) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+        if (!items.length) throw new Error(flag + ' must include at least one value');
+        return [...new Set(items)];
+      };
+      const dexes = list('--dexes');
+      const allDexes = values.has('--all-dexes');
+      if (allDexes && dexes.length) throw new Error('Use either --dexes or --all-dexes, not both');
+      const exportData = values.get('--export') ?? 'positions';
+      if (exportData !== 'positions' && exportData !== 'changes') {
+        throw new Error('--export must be one of: positions, changes');
+      }
+      const snapshot = values.get('--snapshot');
+      const out = values.get('--out');
+      const format = parseFormat(values.get('--format'));
+      const selectionProvided = [...values.keys()].some((f) =>
+        ['--wallets', '--addresses', '--address', '--wallets-file', '--top', '--window', '--sort',
+          '--min-account-value', '--dexes', '--all-dexes'].includes(f));
+      return {
+        command: 'exposure',
+        testnet,
+        json,
+        ...(walletFlags.length ? { addresses } : {}),
+        ...(walletsFile !== undefined ? { walletsFile } : {}),
+        top: values.has('--top') ? parsePositiveInt(values.get('--top') ?? '', '--top') : 10,
+        window: windowRaw,
+        sortWallets: sortRaw,
+        minAccountValue: values.has('--min-account-value')
+          ? parseNonNegativeNumber(values.get('--min-account-value') ?? '', '--min-account-value')
+          : 100_000,
+        dexes,
+        allDexes,
+        selectionProvided,
+        coins: list('--coins'),
+        minUsd: values.has('--min-usd') ? parseNonNegativeNumber(values.get('--min-usd') ?? '', '--min-usd') : 0,
+        limit: values.has('--limit') ? parsePositiveInt(values.get('--limit') ?? '', '--limit') : 25,
+        ...(snapshot !== undefined ? { snapshot } : {}),
+        update: values.has('--update'),
+        ...(out !== undefined ? { out } : {}),
+        ...(format !== undefined ? { format } : {}),
+        exportData,
+      };
+    }
+
     default:
       throw new Error(
         'Unknown command: ' + command + '. Run "hl-whale --help" to list available commands.',
@@ -342,12 +435,13 @@ export function helpText(): string {
     '  leaderboard   Rank top Hyperliquid leaderboard whales by equity, PnL, ROI, or volume',
     '  wallet        Inspect a public 0x wallet: positions, liquidation distance, orders, fills',
     '  liquidations  Scan whale wallets and rank open positions closest to liquidation',
+    '  exposure      Aggregate whale long and short exposure, and compare saved position snapshots',
     '  watch         Stream live userFills for one or more public 0x whale wallets',
     '',
     'Common options:',
     '  --testnet          Use Hyperliquid testnet endpoints instead of mainnet',
     '  --json             Emit structured JSON (or NDJSON for streaming commands)',
-    '  --wallets-file     Load labelled 0x wallet addresses from a text or JSON file (watch, liquidations)',
+    '  --wallets-file     Load labelled 0x wallet addresses from a text or JSON file (watch, liquidations, exposure)',
     '  --wallets          Comma-separated 0x wallet addresses (alias for --addresses)',
     '  --webhook <url>    POST JSON alerts for fills/trades above --min-usd (requires --live to send)',
     '  --webhook-dry-run  Format and print webhook alert payloads without sending HTTP requests',
@@ -355,11 +449,19 @@ export function helpText(): string {
     '  --format <fmt>     Export format for --out: jsonl or csv (inferred from extension by default)',
     '  --help             Show this help message',
     '',
+    'Exposure options:',
+    '  --snapshot <path>  Save the first snapshot, then compare with it on later runs',
+    '  --update           Replace the existing snapshot after a complete comparison',
+    '  --dexes <names>    Read only these HIP-3 perpetual DEXs (comma-separated)',
+    '  --all-dexes        Read the default perpetual DEX and all HIP-3 DEXs',
+    '  --export <data>    Data written to --out: positions (default) or changes',
+    '',
     'Examples:',
     '  hl-whale trades --coins BTC,ETH,SOL,HYPE --min-usd 50000 --out ./trades.jsonl --duration 15',
     '  hl-whale leaderboard --window month --sort account-value --limit 15',
     '  hl-whale wallet --address 0x... --fills 10',
     '  hl-whale liquidations --wallets-file ./whales.txt --out ./risks.csv --format csv',
+    '  hl-whale exposure --top 10 --snapshot ./whales.json',
     '  hl-whale watch --wallets-file ./whales.txt --min-usd 10000 --webhook-dry-run --out ./fills.jsonl',
   ].join('\n');
 }
