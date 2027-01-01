@@ -1,4 +1,5 @@
 import type { ExportFormat } from './export.js';
+import { parseOrdersArgs, type OrdersOptions } from './order-options.js';
 import type { LeaderboardSort, LeaderboardWindow } from './leaderboard.js';
 
 export interface BaseOptions {
@@ -106,6 +107,7 @@ export type CliOptions =
   | WatchOptions
   | ExposureOptions
   | FundingOptions
+  | OrdersOptions
   | HelpOptions;
 
 const VALID_WINDOWS = new Set<LeaderboardWindow>(['day', 'week', 'month', 'allTime']);
@@ -165,6 +167,8 @@ export function parseArgs(argv: string[]): CliOptions {
   if (rest.includes('--help') || rest.includes('-h')) {
     return { command: 'help' };
   }
+
+  if (command === 'orders') return parseOrdersArgs(rest);
 
   let testnet = false;
   let json = false;
@@ -494,12 +498,13 @@ export function helpText(): string {
     '  liquidations  Scan whale wallets and rank open positions closest to liquidation',
     '  funding       Summarise funding payments received and paid by public wallets',
     '  exposure      Aggregate whale long and short exposure, and compare saved position snapshots',
+    '  orders        Inspect open orders, order history and TWAP history across wallets; compare order snapshots',
     '  watch         Stream live userFills for one or more public 0x whale wallets',
     '',
     'Common options:',
     '  --testnet          Use Hyperliquid testnet endpoints instead of mainnet',
     '  --json             Emit structured JSON (or NDJSON for streaming commands)',
-    '  --wallets-file     Load labelled 0x wallet addresses from a text or JSON file (watch, liquidations, exposure, funding)',
+    '  --wallets-file     Load labelled 0x wallet addresses from a text or JSON file (watch, liquidations, exposure, funding, orders)',
     '  --wallets          Comma-separated 0x wallet addresses (alias for --addresses)',
     '  --webhook <url>    POST JSON alerts for fills/trades above --min-usd (requires --live to send)',
     '  --webhook-dry-run  Format and print webhook alert payloads without sending HTTP requests',
@@ -519,7 +524,19 @@ export function helpText(): string {
     '  --coins <names>    Filter markets, for example BTC,ETH,xyz:TSLA',
     '  --details          Include individual payments in JSON and export them with --out',
     '',
+    'Orders options:',
+    '  --mode <mode>      open (default), history or twap',
+    '  --dexes <names>    default and/or HIP-3 DEX names; --all-dexes reads every perpetual DEX',
+    '  --top <n>          Read the top leaderboard wallets by account value (default: 10)',
+    '  --coins <names>    Filter markets; --side buy|sell filters direction',
+    '  --status <list>    Filter history or TWAP statuses, for example filled,canceled',
+    '  --min-usd <n>      Minimum remaining notional; --limit <n> limits displayed rows (default: 25)',
+    '  --sort <order>     size, recent or distance from the current mid price',
+    '  --snapshot <path>  Save or compare open orders; --update replaces the snapshot',
+    '  --export <data>    Data written to --out: orders (default) or changes',
+    '',
     'Examples:',
+    '  hl-whale orders --wallets-file ./whales.txt --all-dexes --snapshot ./orders.json',
     '  hl-whale trades --coins BTC,ETH,SOL,HYPE --min-usd 50000 --out ./trades.jsonl --duration 15',
     '  hl-whale leaderboard --window month --sort account-value --limit 15',
     '  hl-whale funding --wallets-file ./whales.txt --days 7 --out ./funding.csv',

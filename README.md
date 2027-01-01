@@ -16,6 +16,7 @@ No API key or private key is required. Every command reads live public on-chain 
 | `liquidations` | Scan top leaderboard or custom whale watchlists and rank open positions closest to liquidation | REST (`getAllMids`, `getPerpAccountSummary`) |
 | `funding` | Summarise funding payments received and paid by public wallets | REST (`getUserFundingHistory`) |
 | `exposure` | Aggregate whale long and short positions by perpetual market and compare saved snapshots across the default and HIP-3 DEXs | REST (`getPerpAccountSummary`, `getPerpDexs`) |
+| `orders` | Inspect open orders, trigger orders, order history and TWAP history across wallets, and compare saved open-order snapshots | REST (`getFrontendOpenOrders`, `getOrderHistory`, `getTwapHistory`, `getAllMids`, `getPerpDexs`) |
 | `watch` | Stream live `userFills` for labelled whale watchlists or public `0x...` wallets | WebSocket (`userFills`) |
 
 Every command supports `--testnet` and `--json` (or NDJSON for streaming commands). Watchlist files (`--wallets-file`), structured JSONL/CSV export (`--out`, `--format`), and webhook alert delivery (`--webhook`, `--webhook-dry-run`, `--live`) are built in for monitoring and backtesting workflows.
@@ -226,6 +227,28 @@ hl-whale funding --wallets-file ./whales.txt --days 30 --coins BTC,ETH,xyz:TSLA 
 ```
 
 The command reads 7 days by default, supports 1 to 90 days and up to 50 wallets, and follows paginated responses. Exports contain a summary unless `--details` is set. Funding exports never overwrite an existing file. If one wallet cannot be read, the remaining wallets are still reported and the command exits with status 1.
+
+### `orders`
+
+The `orders` command is available when running from source. It reads public orders for up to 50 wallets through the [Siebly Hyperliquid SDK](https://docs.siebly.com/hyperliquid/).
+
+```sh
+node dist/cli.js orders --wallets-file ./whales.txt --all-dexes --snapshot ./orders.json --out ./orders.csv
+node dist/cli.js orders --snapshot ./orders.json --update --export changes --out ./order-changes.jsonl
+node dist/cli.js orders --top 10 --coins BTC,ETH --side buy --min-usd 50000 --sort distance
+node dist/cli.js orders --address 0x... --mode history --status filled,canceled --json
+node dist/cli.js orders --wallets-file ./whales.txt --mode twap --status activated
+```
+
+- `--mode open` (default) reads open orders and includes nested child orders. `--mode history` reads recent order history, and `--mode twap` reads TWAP history. Both history modes show only the latest status returned for each order. Hyperliquid limits the history it retains.
+- Select wallets with `--address`, `--wallets`, `--addresses` or `--wallets-file`. These can be combined. Without a selection, the command uses `HYPERLIQUID_WHALE_ADDRESS`, or otherwise the top 10 leaderboard wallets by account value. `--top <n>` selects a different number of leaderboard wallets (maximum 50).
+- Open orders come from the default perpetual DEX, including its spot orders. Use `--dexes default,xyz` to choose specific DEXs, or `--all-dexes` to read every perpetual DEX. History and TWAP modes include all markets returned by Hyperliquid unless a DEX option filters them.
+- Filter with `--coins`, `--side buy|sell`, `--min-usd <n>` and, in history modes, `--status`. Sort with `--sort size|recent|distance`. Open orders are sorted by size by default; history is sorted by most recent first.
+- Notional value is remaining size multiplied by limit price for open orders. Historical orders use the original size, so filled orders can still be filtered and sorted. Trigger orders use the trigger price when one is available. TWAP orders estimate the original value using the current mid price and separately export the actual `executedNotional`. Position-level TP/SL orders with a reported size of zero are not assigned an estimated size. Values use each market's quote currency.
+- The market summary separates trigger orders from other orders. JSON includes every filtered market summary. `--limit` (default 25) limits displayed table rows and orders and changes in JSON; exports and summary calculations include all matching rows.
+- `--snapshot <path>` saves the first complete set of open orders. Later runs reuse its wallets and DEXs and report added, changed and removed orders. A removed order is no longer open; it may have been filled or cancelled. Changes in mid prices alone do not count as order changes. Snapshots store unfiltered orders, and filters apply when displaying or exporting. `--update` replaces the snapshot after a successful read.
+- `--out` writes a new JSONL or CSV file and does not overwrite an existing file. `--export changes` exports comparison changes.
+- If some requests fail, available data is still shown and the command exits with code 2. Failed order requests prevent saving or replacing a snapshot, and unavailable wallets or DEXs are excluded from the comparison.
 
 ## Development
 

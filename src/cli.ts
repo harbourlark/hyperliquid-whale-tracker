@@ -8,6 +8,7 @@ import { runTrades } from './commands/trades.js';
 import { runWallet } from './commands/wallet.js';
 import { runFunding } from './commands/funding.js';
 import { runWatch } from './commands/watch.js';
+import { runOrders } from './commands/orders.js';
 
 process.stdout.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EPIPE') {
@@ -40,6 +41,9 @@ async function main(): Promise<void> {
       return;
     case 'exposure':
       await runExposure(options);
+      return;
+    case 'orders':
+      await runOrders(options);
       return;
     case 'watch':
       await runWatch(options);
