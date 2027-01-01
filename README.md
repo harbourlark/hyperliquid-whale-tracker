@@ -252,6 +252,8 @@ node dist/cli.js orders --wallets-file ./whales.txt --mode twap --status activat
 
 ## Development
 
+GitHub Actions runs the type checker, build and tests on Node.js 20 and 22 for pushes to main and for pull requests.
+
 ```bash
 npm run typecheck
 npm test
