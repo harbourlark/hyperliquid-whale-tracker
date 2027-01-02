@@ -1,5 +1,6 @@
 import type { ExportFormat } from './export.js';
 import { parseOrdersArgs, type OrdersOptions } from './order-options.js';
+import { parseLedgerArgs, type LedgerOptions } from './ledger-options.js';
 import type { LeaderboardSort, LeaderboardWindow } from './leaderboard.js';
 
 export interface BaseOptions {
@@ -108,6 +109,7 @@ export type CliOptions =
   | ExposureOptions
   | FundingOptions
   | OrdersOptions
+  | LedgerOptions
   | HelpOptions;
 
 const VALID_WINDOWS = new Set<LeaderboardWindow>(['day', 'week', 'month', 'allTime']);
@@ -169,6 +171,7 @@ export function parseArgs(argv: string[]): CliOptions {
   }
 
   if (command === 'orders') return parseOrdersArgs(rest);
+  if (command === 'ledger') return parseLedgerArgs(rest);
 
   let testnet = false;
   let json = false;
@@ -499,12 +502,13 @@ export function helpText(): string {
     '  funding       Summarise funding payments received and paid by public wallets',
     '  exposure      Aggregate whale long and short exposure, and compare saved position snapshots',
     '  orders        Inspect open orders, order history and TWAP history across wallets; compare order snapshots',
+    '  ledger        Read wallet deposits, withdrawals, transfers and vault movements; group by counterparty',
     '  watch         Stream live userFills for one or more public 0x whale wallets',
     '',
     'Common options:',
     '  --testnet          Use Hyperliquid testnet endpoints instead of mainnet',
     '  --json             Emit structured JSON (or NDJSON for streaming commands)',
-    '  --wallets-file     Load labelled 0x wallet addresses from a text or JSON file (watch, liquidations, exposure, funding, orders)',
+    '  --wallets-file     Load labelled 0x wallet addresses from a text or JSON file (watch, liquidations, exposure, funding, orders, ledger)',
     '  --wallets          Comma-separated 0x wallet addresses (alias for --addresses)',
     '  --webhook <url>    POST JSON alerts for fills/trades above --min-usd (requires --live to send)',
     '  --webhook-dry-run  Format and print webhook alert payloads without sending HTTP requests',
@@ -534,6 +538,15 @@ export function helpText(): string {
     '  --sort <order>     size, recent or distance from the current mid price',
     '  --snapshot <path>  Save or compare open orders; --update replaces the snapshot',
     '  --export <data>    Data written to --out: orders (default) or changes',
+    '',
+    'Ledger options:',
+    '  --days <n>         Number of days to read, from 1 to 365 (default: 7)',
+    '  --types <list>     Filter entry types, for example deposit,withdraw,spotTransfer,vaultDeposit',
+    '  --tokens <list>    Filter tokens, for example USDC,HYPE',
+    '  --direction <dir>  in, out, internal or other',
+    '  --counterparty <0x> Filter by counterparty or vault address',
+    '  --min-usd <n>      Minimum USD value; --limit <n> limits displayed entries and counterparties',
+    '  --export <data>    Data written to --out: entries (default), summary or counterparties',
     '',
     'Examples:',
     '  hl-whale orders --wallets-file ./whales.txt --all-dexes --snapshot ./orders.json',

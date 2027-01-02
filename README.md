@@ -17,6 +17,7 @@ No API key or private key is required. Every command reads live public on-chain 
 | `funding` | Summarise funding payments received and paid by public wallets | REST (`getUserFundingHistory`) |
 | `exposure` | Aggregate whale long and short positions by perpetual market and compare saved snapshots across the default and HIP-3 DEXs | REST (`getPerpAccountSummary`, `getPerpDexs`) |
 | `orders` | Inspect open orders, trigger orders, order history and TWAP history across wallets, and compare saved open-order snapshots | REST (`getFrontendOpenOrders`, `getOrderHistory`, `getTwapHistory`, `getAllMids`, `getPerpDexs`) |
+| `ledger` | Read deposits, withdrawals, transfers, liquidations and vault movements, with totals by token and counterparty | REST (`getUserNonFundingLedgerUpdates`) |
 | `watch` | Stream live `userFills` for labelled whale watchlists or public `0x...` wallets | WebSocket (`userFills`) |
 
 Every command supports `--testnet` and `--json` (or NDJSON for streaming commands). Watchlist files (`--wallets-file`), structured JSONL/CSV export (`--out`, `--format`), and webhook alert delivery (`--webhook`, `--webhook-dry-run`, `--live`) are built in for monitoring and backtesting workflows.
@@ -227,6 +228,25 @@ hl-whale funding --wallets-file ./whales.txt --days 30 --coins BTC,ETH,xyz:TSLA 
 ```
 
 The command reads 7 days by default, supports 1 to 90 days and up to 50 wallets, and follows paginated responses. Exports contain a summary unless `--details` is set. Funding exports never overwrite an existing file. If one wallet cannot be read, the remaining wallets are still reported and the command exits with status 1.
+
+### `ledger`
+
+The `ledger` command is available when running from source. It reads public deposits, withdrawals, transfers, liquidations and vault movements for up to 50 wallets through the [Siebly Hyperliquid SDK](https://docs.siebly.com/hyperliquid/).
+
+```sh
+node dist/cli.js ledger --address 0x... --days 7
+node dist/cli.js ledger --wallets-file ./whales.txt --days 30 --types deposit,withdraw,internalTransfer,spotTransfer,send --min-usd 50000 --out ./transfers.csv
+node dist/cli.js ledger --address 0x... --direction in --tokens USDC,HYPE --json
+node dist/cli.js ledger --wallets-file ./whales.txt --days 30 --export counterparties --out ./counterparties.csv
+node dist/cli.js ledger --address 0x... --types liquidation --days 30 --export summary --out ./liquidations.jsonl
+```
+
+- Select wallets with `--address`, `--addresses`, `--wallets` or `--wallets-file`, or set `HYPERLIQUID_WHALE_ADDRESS`. The default period is 7 days; `--days` accepts 1 to 365 days. The command follows paginated responses and retains distinct entries that share a timestamp.
+- Directions are relative to the queried wallet. `internal` covers movements between spot and perpetual balances, staking transfers and transfers to the same address. When the queried wallet is itself the vault, vault deposits are incoming and vault withdrawals are outgoing.
+- Filter with `--types`, `--tokens`, `--direction`, `--counterparty` and `--min-usd`. The direction filter accepts `in`, `out`, `internal` and `other`. USD values are taken from the ledger and are unavailable for some tokens and events. `--min-usd` above zero excludes entries without a USD value. Liquidations remain in the entry list with their original positions in `delta`, and are omitted from token totals because they have no single transfer amount.
+- Totals are per wallet and token. A transfer between two watched wallets appears once for each wallet. Totals exclude any charges recorded in separate fields.
+- JSON includes every token summary. `--limit` (default 25) limits displayed entries and counterparties, as well as the corresponding JSON arrays. Entries are newest first, and counterparties are ordered by number of entries.
+- `--out` exports all matching entries as CSV or JSONL. Use `--export summary` or `--export counterparties` to export totals instead. Existing files are not overwritten. If one wallet cannot be read, the remaining wallets are still reported and the command exits with status 1.
 
 ### `orders`
 

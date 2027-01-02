@@ -9,6 +9,7 @@ import { runWallet } from './commands/wallet.js';
 import { runFunding } from './commands/funding.js';
 import { runWatch } from './commands/watch.js';
 import { runOrders } from './commands/orders.js';
+import { runLedger } from './commands/ledger.js';
 
 process.stdout.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EPIPE') {
@@ -44,6 +45,9 @@ async function main(): Promise<void> {
       return;
     case 'orders':
       await runOrders(options);
+      return;
+    case 'ledger':
+      await runLedger(options);
       return;
     case 'watch':
       await runWatch(options);
